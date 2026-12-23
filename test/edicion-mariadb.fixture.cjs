@@ -49,6 +49,39 @@ async function main(){
   assert.deepEqual((await c.query('SELECT monto FROM pagos_pedido_producto'))[0],[{monto:'10000.00'}]);
   assert.equal((await c.query('SELECT * FROM auditoria_edicion_arreglo'))[0].length,2);
   assert.equal((await c.query('SELECT * FROM auditoria_edicion_pedido'))[0].length,1);
+  // Concurrencia real: precio 50.000, abono previo 15.000.
+  // Una reducción a 25.000 y un abono nuevo de 20.000 no pueden coexistir.
+  const other=await mysql.createConnection({host:'127.0.0.1',port:Number(port),user:'root',password,database:'interfajas_edicion_test'});
+  async function race(kind,priceFirst,id){
+    const isRepair=kind==='arreglo', table=isRepair?'arreglos':'pedidos_producto',payment=isRepair?'pagos':'pagos_pedido_producto',field=isRepair?'id_arreglo':'id_pedido';
+    if(isRepair)await c.execute("INSERT INTO arreglos VALUES (?,'Prueba concurrente','2026-12-22','12:00','2026-12-23','17:00',50000,1,NULL,1)",[id]);
+    else await c.execute("INSERT INTO pedidos_producto VALUES (?,'Prueba concurrente','2026-12-23','17:00','2026-12-22',50000,50000,1,0,1,NULL,'Pendiente')",[id]);
+    await c.execute("INSERT INTO "+payment+" VALUES (?,?,15000)",[id,id]);
+    const expected=isRepair?{descripcion:'Prueba concurrente',fecha_entrega:'2026-12-23',hora_entrega:'17:00:00',precio:'50000.00',estado:'Pendiente'}:{observaciones:'Prueba concurrente',prevista:'2026-12-23',hora:'17:00',precio:'50000.00',cantidad:1,descuento:'0.00',estado:'Pendiente'};
+    const change=conn=>isRepair?editar(conn,String(id),{esperado:expected,precio:'25000'},actor):editarPedido(conn,String(id),{esperado:expected,precio:'25000'},actor);
+    async function pay(conn){
+      const [[row]]=await conn.execute("SELECT valor FROM "+table+" WHERE "+field+"=? FOR UPDATE",[id]);
+      const [[sum]]=await conn.execute("SELECT COALESCE(SUM(monto),0) pagado FROM "+payment+" WHERE "+field+"=?",[id]);
+      if(Number(row.valor)-Number(sum.pagado)<20000)throw Error('Saldo insuficiente');
+      await conn.execute("INSERT INTO "+payment+" VALUES (?,?,20000)",[id+1000,id]);
+    }
+    await c.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');await other.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+    await c.beginTransaction();await other.beginTransaction();
+    try{
+     await (priceFirst?change(c):pay(c));
+     const second=(priceFirst?pay(other):change(other)).then(async()=>{await other.commit();return true},async()=>{await other.rollback();return false});
+     await c.commit();
+     assert.equal(await second,false);
+     const [[final]]=await c.query("SELECT valor FROM "+table+" WHERE "+field+"=?",[id]);
+     const [[paid]]=await c.query("SELECT SUM(monto) pagado FROM "+payment+" WHERE "+field+"=?",[id]);
+     const [[audit]]=await c.query("SELECT COUNT(*) n FROM auditoria_edicion_"+kind+" WHERE "+field+"=?",[id]);
+     assert.equal(Number(final.valor),priceFirst?25000:50000);
+     assert.equal(Number(paid.pagado),priceFirst?15000:35000);
+     assert.equal(Number(audit.n),priceFirst?1:0);
+    }catch(e){await c.rollback();await other.rollback();throw e;}
+  }
+  try{await race('arreglo',true,101);await race('arreglo',false,102);await race('pedido',true,103);await race('pedido',false,104);}finally{await other.end();}
+  console.log('Cuatro carreras concurrentes: solo una operación válida por orden; auditoría coherente.');
   // Revocar explícitamente y reejecutar la migración: jamás concederla de nuevo.
   await c.query("UPDATE rol_permisos SET permisos='[\"arreglos:gestionar\",\"pedidos:gestionar\"]' WHERE id_rol=2");
   await c.query(migration);
