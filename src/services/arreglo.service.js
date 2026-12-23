@@ -162,41 +162,66 @@ async function validarAbonoInicial(abono, valor, fechaIngreso) {
   };
 }
 
-async function update(id, data) {
-  const actual = await getById(id);
-  if (actual.nombre_estado === 'Dado de baja') throw badRequest('El arreglo ya está dado de baja.');
-  const id_estado = data.id_estado ? await resolverIdEstado(data.id_estado) : actual.id_estado;
-
-  // Clientes anteriores pueden seguir enviando el valor sin cambios.
-  if (data.valor != null && (actual.valor == null || Number(data.valor) !== Number(actual.valor))) {
-    throw badRequest('Para cambiar el valor usa la acción Editar precio.');
-  }
-
-  const {fecha_ingreso, hora_ingreso} = actual;
-  const hora_entrega = data.hora_entrega !== undefined
-    ? normalizarHora(data.hora_entrega, 'hora_entrega')
-    : actual.hora_entrega;
-  const fecha_entrega = data.fecha_entrega ?? actual.fecha_entrega;
-  if (claveFecha(fecha_entrega) !== claveFecha(actual.fecha_entrega) || hora_entrega !== actual.hora_entrega) {
-    if (fecha_entrega && fecha_ingreso && claveFecha(fecha_entrega) < claveFecha(fecha_ingreso)) {
-      throw badRequest('La fecha de entrega no puede ser anterior a la fecha de ingreso.');
+async function update(id, data, usuario) {
+  // Los cambios de estado (incluso de un cliente anterior) se serializan con
+  // los cambios de precio y abonos; una lectura obsoleta no pisa la descripción.
+  const conn=await pool.getConnection();
+  let actual, actualizado;
+  try {
+    await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+    await conn.beginTransaction();
+    const [[locked]]=await conn.execute('SELECT id_arreglo FROM arreglos WHERE id_arreglo=? FOR UPDATE',[id]);
+    if(!locked)throw notFoundError();
+    actual=await repo.findById(id,conn);
+    if(!actual)throw notFoundError();
+    if (actual.nombre_estado === 'Dado de baja') throw badRequest('El arreglo ya está dado de baja.');
+    const id_estado = data.id_estado ? await resolverIdEstado(data.id_estado) : actual.id_estado;
+  
+    // Clientes anteriores pueden seguir enviando el valor sin cambios.
+    if (data.valor != null && (actual.valor == null || Number(data.valor) !== Number(actual.valor))) {
+      throw badRequest('Para cambiar el valor usa la acción Editar precio.');
     }
-    validarHoras({ fecha_ingreso, hora_ingreso, fecha_entrega, hora_entrega });
-  }
+  
+    const {fecha_ingreso, hora_ingreso} = actual;
+    const hora_entrega = data.hora_entrega !== undefined
+      ? normalizarHora(data.hora_entrega, 'hora_entrega')
+      : actual.hora_entrega;
+    const fecha_entrega = data.fecha_entrega ?? actual.fecha_entrega;
+    if (claveFecha(fecha_entrega) !== claveFecha(actual.fecha_entrega) || hora_entrega !== actual.hora_entrega) {
+      if (fecha_entrega && fecha_ingreso && claveFecha(fecha_entrega) < claveFecha(fecha_ingreso)) {
+        throw badRequest('La fecha de entrega no puede ser anterior a la fecha de ingreso.');
+      }
+      validarHoras({ fecha_ingreso, hora_ingreso, fecha_entrega, hora_entrega });
+    }
+  
+    actualizado = await repo.update(id, {
+      descripcion: data.descripcion ?? actual.descripcion,
+      fecha_ingreso,
+      hora_ingreso,
+      fecha_entrega,
+      hora_entrega,
+      id_cliente: data.id_cliente ?? actual.id_cliente,
+      id_estado,
+      nombre_estado: (await estadoRepo.findById(id_estado))?.nombre_estado,
+      // Quien registró el arreglo no cambia al editarlo.
+      id_usuario: actual.id_usuario,
+    }, conn);
+  
 
-  const actualizado = await repo.update(id, {
-    descripcion: data.descripcion ?? actual.descripcion,
-    fecha_ingreso,
-    hora_ingreso,
-    fecha_entrega,
-    hora_entrega,
-    id_cliente: data.id_cliente ?? actual.id_cliente,
-    id_estado,
-    nombre_estado: (await estadoRepo.findById(id_estado))?.nombre_estado,
-    // Quien registró el arreglo no cambia al editarlo.
-    id_usuario: actual.id_usuario,
-  });
-
+    // El editor histórico sigue disponible para cliente/estado; las correcciones
+    // de datos hechas por él también se registran, sin alterar el autor inicial.
+    const foto=r=>({descripcion:r.descripcion,fecha_entrega:claveFecha(r.fecha_entrega),hora_entrega:r.hora_entrega,
+      precio:r.valor==null?null:String(r.valor),id_cliente:r.id_cliente,estado:r.nombre_estado});
+    const anterior=foto(actual), nuevo=foto(actualizado);
+    const cambioDatos=['descripcion','fecha_entrega','hora_entrega','id_cliente'].some(k=>String(anterior[k]??'')!==String(nuevo[k]??''));
+    if(cambioDatos) {
+      if(!Number.isSafeInteger(Number(usuario))||Number(usuario)<=0)throw badRequest('Sesión inválida.');
+      await conn.execute('INSERT INTO auditoria_edicion_arreglo(id_arreglo,id_usuario,fecha_utc,anterior,nuevo) VALUES (?,?,UTC_TIMESTAMP(6),?,?)',
+        [id,usuario,JSON.stringify(anterior),JSON.stringify(nuevo)]);
+    }
+    await conn.commit();
+  } catch(error) {await conn.rollback();throw error;}
+  finally{conn.release();}
   const resultadoCorreo = await notificarSiListo(actualizado, actual.id_estado);
   return { ...actualizado, notificacion_correo: resultadoCorreo };
 }

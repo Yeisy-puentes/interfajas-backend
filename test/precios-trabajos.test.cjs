@@ -4,10 +4,11 @@ const express = require('express');
 
 test('editar precio respeta rol, estado, descuento y pagos existentes', async () => {
   const updates = [];
-  let fila = { estado: 'Listo', cantidad: 3, descuento: '5000.00' };
+  let fila = { estado: 'Listo', cantidad: 3, descuento: '5000.00', valor:'50000.00', precio_unitario:'16666.00', saldo_verificable:1, observaciones:'', prevista:null, hora:null, descripcion:'Prueba', fecha_entrega:null,hora_entrega:null };
   const pool = { async getConnection() {
     let pendiente;
     return {
+      async query(){},
       async beginTransaction(){},
       async commit(){ if (pendiente) updates.push(pendiente); },
       async rollback(){ pendiente = null; },
@@ -15,8 +16,9 @@ test('editar precio respeta rol, estado, descuento y pagos existentes', async ()
       async execute(sql, args) {
         if (sql.includes('FOR UPDATE')) return [[fila]];
         if (sql.includes('SUM(monto)')) return [[{ pagado: '15000.00' }]];
-        assert.match(sql, /^UPDATE (arreglos|pedidos_producto) SET (precio_unitario=\?, )?valor=\?/);
-        pendiente = args;
+        if(sql.startsWith('INSERT INTO auditoria_edicion_'))return [{}];
+        assert.match(sql, /^UPDATE (arreglos SET descripcion=|pedidos_producto SET observaciones=)/);
+        pendiente = sql.includes('arreglos SET')?[args[3],args[4]]:[args[3],args[4],args[5]];
         return [{}];
       },
     };
@@ -27,18 +29,18 @@ test('editar precio respeta rol, estado, descuento y pagos existentes', async ()
   require.cache[usuarios] = { exports: {} };
   const app = express();
   app.use(express.json(), (req, _res, next) => {
-    req.usuario = { nombre_rol: req.get('test-role'), permisos: (req.get('test-permissions') || '').split(',') };
+    req.usuario = { sub:1,nombre_rol: req.get('test-role'), permisos: (req.get('test-permissions') || '').split(',') };
     next();
   }, require('../src/routes/precios-trabajos.routes'));
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
-  const patch = (ruta, precio, rol='Administrador', permisos='arreglos:gestionar,pedidos:gestionar') =>
+  const patch = (ruta, precio, rol='Administrador', permisos='arreglos:gestionar,arreglos:editar,pedidos:gestionar,pedidos:editar') =>
     fetch('http://127.0.0.1:' + server.address().port + ruta, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', 'test-role': rol, 'test-permissions': permisos },
       body: JSON.stringify({ precio }),
     });
   try {
-    assert.equal((await patch('/arreglos/7', '20000', 'Empleado')).status, 403);
+    assert.equal((await patch('/arreglos/7', '20000', 'Empleado','arreglos:gestionar')).status, 403);
     assert.equal((await patch('/pedidos/8', '20000', 'Administrador', 'pedidos:ver')).status, 403);
     assert.equal((await patch('/arreglos/7', '20000.001')).status, 400);
     assert.equal((await patch('/arreglos/7', '14999.99')).status, 400);

@@ -117,8 +117,8 @@ async function findAll(filtros = {}) {
   return rows;
 }
 
-async function findById(id) {
-  const [rows] = await pool.query(`${SELECT_BASE} WHERE a.id_arreglo = ?`, [id]);
+async function findById(id, db = pool) {
+  const [rows] = await db.query(`${SELECT_BASE} WHERE a.id_arreglo = ?`, [id]);
   return rows[0];
 }
 
@@ -149,8 +149,8 @@ async function create(data) {
   return findById(id);
 }
 
-async function update(id, { descripcion, fecha_ingreso, hora_ingreso, fecha_entrega, hora_entrega, id_cliente, id_estado, id_usuario, nombre_estado }) {
-  await pool.query(
+async function update(id, { descripcion, fecha_ingreso, hora_ingreso, fecha_entrega, hora_entrega, id_cliente, id_estado, id_usuario, nombre_estado }, db = pool) {
+  await db.query(
     `UPDATE arreglos
      SET fecha_real_entrega = IF(id_estado<>? AND ?='Entregado',DATE(CONVERT_TZ(UTC_TIMESTAMP(),'+00:00','-05:00')),fecha_real_entrega),
          hora_real_entrega = IF(id_estado<>? AND ?='Entregado',TIME(CONVERT_TZ(UTC_TIMESTAMP(),'+00:00','-05:00')),hora_real_entrega),
@@ -159,7 +159,7 @@ async function update(id, { descripcion, fecha_ingreso, hora_ingreso, fecha_entr
      WHERE id_arreglo = ? AND id_estado NOT IN (SELECT id_estado FROM estados WHERE nombre_estado='Dado de baja')`,
     [id_estado, nombre_estado, id_estado, nombre_estado, descripcion, fecha_ingreso, hora_ingreso, fecha_entrega, hora_entrega, id_cliente, id_estado, id_usuario, id]
   );
-  return findById(id);
+  return findById(id, db);
 }
 
 async function remove(id) {

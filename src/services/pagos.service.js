@@ -51,13 +51,12 @@ async function create(data) {
       const [[total]] = await conn.execute('SELECT COALESCE(SUM(monto),0) monto FROM pagos WHERE id_arreglo=?',[id_arreglo]);
       const valor=montoExacto(arreglo.valor), pagado=montoExacto(total.monto);
       if (!arreglo.saldo_verificable || valor===null || pagado===null) throw badRequest('El saldo requiere conciliación.');
-      if (arreglo.nombre_estado === 'Pendiente') throw badRequest('Pasa el arreglo a En Taller antes de registrar un pago.');
-      if (arreglo.archivado || !['En Proceso','En Taller','Listo','Entregado'].includes(arreglo.nombre_estado) || monto>valor-pagado) throw badRequest('El arreglo no admite ese pago o el monto supera el saldo.');
+      if (arreglo.archivado || !['Pendiente','En Proceso','En Taller','Listo','Entregado'].includes(arreglo.nombre_estado) || monto>valor-pagado) throw badRequest('El arreglo no admite ese pago o el monto supera el saldo.');
       const [[metodo]]=await conn.execute('SELECT id_tipo_pago FROM tipo_pago WHERE id_tipo_pago=?',[id_tipo_pago]);
       if (!metodo) throw badRequest('Selecciona un método de pago válido.');
       const [nuevo]=await conn.execute('INSERT INTO pagos(monto,fecha_pago,id_tipo_pago,id_arreglo,operacion) VALUES(?,?,?,?,?)',[data.monto,fecha_pago,id_tipo_pago,id_arreglo,operacion??null]);
       id = nuevo.insertId;
-      if (arreglo.nombre_estado !== 'Entregado' && monto === valor - pagado) {
+      if (!['Pendiente', 'Entregado'].includes(arreglo.nombre_estado) && monto === valor - pagado) {
         const [entregado] = await conn.execute(`UPDATE arreglos a
           JOIN estados e ON e.nombre_estado='Entregado'
           SET a.id_estado=e.id_estado, a.fecha_real_entrega=DATE(UTC_TIMESTAMP() - INTERVAL 5 HOUR),

@@ -3,6 +3,9 @@ const pool=require('../config/db');
 const {estadoPedidoSQL:estadoSQL,transiciones}=require('../utils/estado-pedido');
 const {enviarPedidoListo}=require('../services/email.service');
 const {leerPagina,metadatos,paginado:solicitaPagina}=require('../utils/paginacion');
+const {requirePermission}=require('../middlewares/auth.middleware');
+const {trans}=require('../utils/ventas');
+const {editarPedido}=require('../services/edicion-pedido');
 const router=Router();
 const money=(value)=>{
  if(typeof value!=='string'||!/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/.test(value))return null;
@@ -101,6 +104,7 @@ async function cargar(req,res,next){
 }
 router.get('/',cargar);
 router.get('/clientes/:cliente',cargar);
+router.patch('/:pedido/edicion',requirePermission('pedidos:editar'),(req,res,next)=>trans(pool,res,next,async c=>[200, await editarPedido(c,req.params.pedido,req.body,req.usuario)],{lecturaConfirmada:true}));
 async function transaction(res,next,work){
  let r;
  let c;

@@ -70,7 +70,7 @@ const create = asyncHandler(async (req, res) => {
 });
 
 const update = asyncHandler(async (req, res) => {
-  res.json(await service.update(req.params.id, req.body));
+  res.json(await service.update(req.params.id, req.body, req.usuario.sub));
 });
 
 const remove = asyncHandler(async (req, res) => {
